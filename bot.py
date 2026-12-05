@@ -166,4 +166,54 @@ async def fetch_genshin_posts(limit=5):
     }
 
     for post_type in [1, 2]:
-        url = f"
+        url = f"https://bbs-api-os.hoyolab.com/community/post/wapi/getNewsList?gids=2&page_size={limit}&type={post_type}"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, headers=headers) as resp:
+                    if resp.status == 200:
+                        raw = await resp.json()
+                        items = raw.get("data", {}).get("list", [])
+                        for item in items:
+                            post = item.get("post", {})
+                            post_id = str(post.get("post_id"))
+                            subject = post.get("subject", "Без заголовка")
+                            cover = post.get("cover") or (post.get("images")[0] if post.get("images") else None)
+                            link = f"https://www.hoyolab.com/article/{post_id}"
+
+                            category = "banners"
+                            tag = "📢 Новость"
+                            low_subj = subject.lower()
+                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj:
+                                tag = "✨ Баннер (Молитва)"
+                                category = "banners"
+                            elif "событи" in low_subj or "ивент" in low_subj:
+                                tag = "🎉 Ивент"
+                                category = "events"
+                            elif "обновлен" in low_subj or "верси" in low_subj or "техническ" in low_subj:
+                                tag = "🛠 Обновление"
+                                category = "banners"
+
+                            posts_result.append({
+                                "id": post_id,
+                                "category": category,
+                                "tag": tag,
+                                "subject": subject,
+                                "cover": cover,
+                                "url": link,
+                                "created_at": post.get("created_at", 0)
+                            })
+        except Exception as e:
+            logging.error(f"Ошибка при запросе к HoYoLAB: {e}")
+
+    unique_posts = {p["id"]: p for p in posts_result}.values()
+    return sorted(unique_posts, key=lambda x: x["created_at"], reverse=True)[:limit]
+
+
+# === ФОНОВАЯ ПРОВЕРКА ===
+async def check_new_posts():
+    logging.info("Проверяю обновления Genshin Impact...")
+    data = load_data()
+    if not data.get("subscribers"):
+        return
+
+    posts = await fetch_genshin_posts(limit=5)
