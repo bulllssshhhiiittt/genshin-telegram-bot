@@ -1,12 +1,12 @@
 import asyncio
-import json
+json = json = __import__('json')
 import logging
 import os
 import aiohttp
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 # === НАСТРОЙКИ ===
@@ -52,9 +52,29 @@ def save_data(data):
         json.dump(data, f, ensure_ascii=False, indent=4)
 
 
-# === ПАРСИНГ ПРОМОКОДОВ (АКТУАЛЬНЫЙ ИСТОЧНИК) ===
+# === УСТАНОВКА КНОПКИ МЕНЮ ДЛЯ БОТА ===
+async def set_bot_commands(bot: Bot):
+    commands = [
+        types.BotCommand(command="start", description="🏠 Главное меню и запуск"),
+        types.BotCommand(command="codes", description="🎁 Актуальные промокоды"),
+        types.BotCommand(command="last", description="📢 Последние новости и баннеры"),
+        types.BotCommand(command="settings", description="⚙️ Настройка уведомлений")
+    ]
+    await bot.set_my_commands(commands)
+
+
+# === ГЛАВНАЯ КЛАВИАТУРА ПОД СООБЩЕНИЕМ ===
+def get_main_keyboard():
+    builder = ReplyKeyboardBuilder()
+    builder.button(text="🎁 Промокоды")
+    builder.button(text="📢 Новости")
+    builder.button(text="⚙️ Настройки")
+    builder.adjust(2, 1) # Расположение кнопок: 2 в первом ряду, 1 во втором
+    return builder.as_markup(resize_keyboard=True)
+
+
+# === ПАРСИНГ ПРОМОКОДОВ ===
 async def fetch_genshin_codes():
-    """Получает актуальные промокоды из живого API сообщества Hoyo Codes"""
     url = "https://hoyo-codes.seria.moe/codes?game=genshin"
     try:
         async with aiohttp.ClientSession() as session:
@@ -188,7 +208,7 @@ async def check_new_posts():
     save_data(data)
 
 
-# === КОМАНДЫ ===
+# === ОБРАБОТЧИКИ КОМАНД И КНОПОК ===
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     data = load_data()
@@ -199,18 +219,18 @@ async def cmd_start(message: types.Message):
 
     await message.answer(
         "👋 Привет! Я твой бот-помощник по <b>Genshin Impact</b>.\n\n"
-        "📌 /codes — активные промокоды\n"
-        "📌 /last — последние новости\n"
-        "⚙️ /settings — настройки уведомлений",
+        "Используй кнопки внизу или меню команд, чтобы управлять ботом:",
+        reply_markup=get_main_keyboard(),
         parse_mode="HTML"
     )
 
+@dp.message(lambda message: message.text == "🎁 Промокоды")
 @dp.message(Command("codes"))
 async def cmd_codes(message: types.Message):
     await message.answer("⏳ Проверяю промокоды...")
     codes = await fetch_genshin_codes()
     if not codes:
-        await message.answer("❌ На данный момент **нет активных промокодов**.")
+        await message.answer("❌ На данный момент **нет активных промокодов**.", reply_markup=get_main_keyboard())
         return
 
     for c in codes:
@@ -218,6 +238,7 @@ async def cmd_codes(message: types.Message):
         builder.row(types.InlineKeyboardButton(text="🎁 Активировать в 1 клик", url=f"https://genshin.hoyoverse.com/ru/gift?code={c['code']}"))
         await message.answer(f"🎟 Код: <code>{c['code']}</code>\nНаграда: {c['reward']}", reply_markup=builder.as_markup(), parse_mode="HTML")
 
+@dp.message(lambda message: message.text == "📢 Новости")
 @dp.message(Command("last"))
 async def cmd_last(message: types.Message):
     await message.answer("⏳ Загружаю последние анонсы...")
@@ -229,6 +250,7 @@ async def cmd_last(message: types.Message):
         else:
             await message.answer(text=caption, parse_mode="HTML")
 
+@dp.message(lambda message: message.text == "⚙️ Настройки")
 @dp.message(Command("settings"))
 async def cmd_settings(message: types.Message):
     data = load_data()
@@ -266,6 +288,9 @@ async def process_toggle(callback: types.CallbackQuery):
 # === ГЛАВНЫЙ ЗАПУСК ===
 async def main():
     asyncio.create_task(start_web_server())
+    
+    # Устанавливаем кнопку Menu в Telegram
+    await set_bot_commands(bot)
     
     scheduler = AsyncIOScheduler()
     scheduler.add_job(check_new_posts, "interval", minutes=CHECK_INTERVAL_MINUTES)
