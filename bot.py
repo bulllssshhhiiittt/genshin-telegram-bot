@@ -52,20 +52,23 @@ def save_data(data):
         json.dump(data, f, ensure_ascii=False, indent=4)
 
 
-# === ПАРСИНГ ПРОМОКОДОВ ===
+# === ПАРСИНГ ПРОМОКОДОВ (АКТУАЛЬНЫЙ ИСТОЧНИК) ===
 async def fetch_genshin_codes():
-    url = "https://raw.githubusercontent.com/Puppix/genshin-codes/main/codes.json"
+    """Получает актуальные промокоды из живого API сообщества Hoyo Codes"""
+    url = "https://hoyo-codes.seria.moe/codes?game=genshin"
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url) as resp:
+            async with session.get(url, timeout=10) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     codes_list = []
                     for item in data.get("codes", []):
-                        if item.get("active") is True:
+                        code_val = item.get("code")
+                        rewards = item.get("rewards", "Примогемы и ресурсы")
+                        if code_val:
                             codes_list.append({
-                                "code": item.get("code"),
-                                "reward": item.get("reward", "Награды за промокод")
+                                "code": code_val,
+                                "reward": rewards
                             })
                     return codes_list
     except Exception as e:
@@ -207,70 +210,3 @@ async def cmd_codes(message: types.Message):
     await message.answer("⏳ Проверяю промокоды...")
     codes = await fetch_genshin_codes()
     if not codes:
-        await message.answer("❌ На данный момент **нет активных промокодов**.")
-        return
-
-    for c in codes:
-        builder = InlineKeyboardBuilder()
-        builder.row(types.InlineKeyboardButton(text="🎁 Активировать в 1 клик", url=f"https://genshin.hoyoverse.com/ru/gift?code={c['code']}"))
-        await message.answer(f"🎟 Код: <code>{c['code']}</code>\nНаграда: {c['reward']}", reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.message(Command("last"))
-async def cmd_last(message: types.Message):
-    await message.answer("⏳ Загружаю последние анонсы...")
-    posts = await fetch_genshin_posts(limit=3)
-    for post in posts:
-        caption = f"{post['tag']}\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Читать на HoYoLAB</a>"
-        if post["cover"]:
-            await message.answer_photo(photo=post["cover"], caption=caption, parse_mode="HTML")
-        else:
-            await message.answer(text=caption, parse_mode="HTML")
-
-@dp.message(Command("settings"))
-async def cmd_settings(message: types.Message):
-    data = load_data()
-    user_id = str(message.from_user.id)
-    prefs = data["subscribers"].get(user_id, {"banners": True, "events": True, "codes": True})
-    
-    builder = InlineKeyboardBuilder()
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
-    
-    await message.answer("⚙️ <b>Настройка уведомлений:</b>", reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.callback_query(lambda c: c.data.startswith("toggle_"))
-async def process_toggle(callback: types.CallbackQuery):
-    data = load_data()
-    user_id = str(callback.from_user.id)
-    if user_id not in data["subscribers"]:
-        data["subscribers"][user_id] = {"banners": True, "events": True, "codes": True}
-        
-    action = callback.data.replace("toggle_", "")
-    data["subscribers"][user_id][action] = not data["subscribers"][user_id].get(action, True)
-    save_data(data)
-    
-    prefs = data["subscribers"][user_id]
-    builder = InlineKeyboardBuilder()
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
-    
-    await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
-    await callback.answer("Сохранено!")
-
-
-# === ГЛАВНЫЙ ЗАПУСК ===
-async def main():
-    # Запускаем веб-сервер в фоне для Render
-    asyncio.create_task(start_web_server())
-    
-    scheduler = AsyncIOScheduler()
-    scheduler.add_job(check_new_posts, "interval", minutes=CHECK_INTERVAL_MINUTES)
-    scheduler.start()
-
-    logging.info("Бот успешно запущен!")
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
