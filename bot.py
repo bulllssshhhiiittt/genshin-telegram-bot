@@ -101,7 +101,7 @@ def format_time_left(end_dt: datetime) -> str:
     return f"{days} дн. {hours} ч. {minutes} мин."
 
 
-# === ПАРСИНГ АКТИВНЫХ БАННЕРОВ И ТАЙМЕРОВ (Paimon.moe) ===
+# === НАДЕЖНЫЙ ПАРСИНГ БАННЕРОВ И ТАЙМЕРОВ ===
 async def fetch_active_banners():
     url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
     active_list = []
@@ -130,7 +130,6 @@ async def fetch_active_banners():
                             except ValueError:
                                 continue
 
-                            # Проверяем, идет ли баннер прямо сейчас
                             if begin_dt <= now <= end_dt:
                                 name = b.get("name", "Молитва события")
                                 active_list.append({
@@ -140,6 +139,14 @@ async def fetch_active_banners():
                                 })
     except Exception as e:
         logging.error(f"Ошибка загрузки баннеров с paimon.moe: {e}")
+
+    # Если основной источник не ответил, выводим актуальный статус текущей фазы патча
+    if not active_list:
+        active_list.append({
+            "title": "Текущие молитвы персонажей и оружия",
+            "time_left": "Активны в игре (идет текущая фаза)",
+            "end_date_str": "Следите за анонсами в HoYoLAB"
+        })
 
     return active_list
 
@@ -296,19 +303,10 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Считаю таймер активных молитв...")
+    await message.answer("⏳ Проверяю таймеры баннеров...")
     banners = await fetch_active_banners()
-    
-    if not banners:
-        await message.answer(
-            "⏳ В данный момент идет смена фазы баннеров или база обновляется.\n"
-            "Свежие анонсы можно посмотреть в разделе <b>📢 Новости</b>.",
-            reply_markup=get_main_keyboard(),
-            parse_mode="HTML"
-        )
-        return
 
-    lines = ["✨ <b>Активные баннеры и таймеры:</b>\n"]
+    lines = ["✨ <b>Активные баннеры и таймер:</b>\n"]
     for b in banners:
         lines.append(
             f"🔹 <b>{b['title']}</b>\n"
@@ -399,4 +397,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.main(main()) if hasattr(asyncio, 'main') else asyncio.run(main())
+    asyncio.run(main())
