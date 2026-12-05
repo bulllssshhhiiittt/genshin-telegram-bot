@@ -90,7 +90,7 @@ def get_main_keyboard():
 
 
 # === ПАРСИНГ НОВОСТЕЙ HOYOLAB ===
-async def fetch_genshin_posts(limit=25):
+async def fetch_genshin_posts(limit=30):
     posts_result = []
     headers = {
         "x-rpc-language": "ru-ru",
@@ -118,9 +118,6 @@ async def fetch_genshin_posts(limit=25):
                             low_subj = subject.lower()
                             if "молитв" in low_subj or "воплощение божества" in low_subj:
                                 tag = "✨ Молитва (Баннер)"
-                                category = "banners"
-                            elif "обновлен" in low_subj or "верси" in low_subj:
-                                tag = "🛠 Обновление"
                                 category = "banners"
 
                             posts_result.append({
@@ -242,24 +239,30 @@ async def cmd_start(message: types.Message):
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
     await message.answer("⏳ Ищу активные молитвы персонажей и оружия...")
-    posts = await fetch_genshin_posts(limit=25)
+    posts = await fetch_genshin_posts(limit=30)
     
-    # Жесткий фильтр: оставляем только реальные молитвы, убирая веб-ивенты, версии и розыгрыши
+    # Жесткий фильтр: ТОЛЬКО реальные молитвы, отсекаем вообще всё остальное
     banner_posts = []
     for p in posts:
         subj = p["subject"].lower()
-        has_keyword = "молитва" in subj or "воплощение божества" in subj
-        is_junk = "веб" in subj or "событие" in subj and "молитва" not in subj or "версия" in subj or "розыгрыш" in subj or "обсуждение" in subj
         
-        if has_keyword and not is_junk:
+        # Строгая проверка на наличие слов баннера
+        has_banner_word = "молитва" in subj or "воплощение божества" in subj
+        
+        # Стоп-слова (если есть хоть одно — пост отклоняется)
+        has_stop_word = any(word in subj for word in ["версия", "обсуждение", "розыгрыш", "пополнения", "событие центра", "воспоминания", "стрим"])
+        
+        if has_banner_word and not has_stop_word:
             banner_posts.append(p)
             
-    # Если за последнее время не было анонсов молитв, выводим общие новости версий
     if not banner_posts:
-        banner_posts = [p for p in posts if "обновлен" in p["subject"].lower() or "верси" in p["subject"].lower()][:2]
-        
-    if not banner_posts:
-        banner_posts = posts[:1]
+        await message.answer(
+            "📭 В данный момент в ленте официальных новостей нет активных анонсов молитв.\n"
+            "Проверьте раздел <b>📢 Новости</b>.",
+            reply_markup=get_main_keyboard(),
+            parse_mode="HTML"
+        )
+        return
 
     for post in banner_posts[:2]:
         caption = f"✨ <b>Активная молитва / Баннер:</b>\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Открыть на HoYoLAB</a>"
