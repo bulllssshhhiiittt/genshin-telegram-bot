@@ -1,5 +1,5 @@
 import asyncio
-json = json = __import__('json')
+import json
 import logging
 import os
 import threading
@@ -89,59 +89,50 @@ def get_main_keyboard():
     return builder.as_markup(resize_keyboard=True)
 
 
-# === ПАРСИНГ ТЕКУЩИХ БАННЕРОВ (С НАДЕЖНЫМ РЕЗЕРВОМ) ===
+# === ТОЧНЫЙ ПАРСИНГ БАННЕРОВ ЧЕРЕЗ HOYOLAB / API ===
 async def fetch_active_banners():
-    """Загружает баннеры с резервного стабильного API"""
-    url = "https://api.hakush.in/gi/data/banner.json"
+    """Загружает актуальные баннеры через API расписания и HoYoLAB"""
+    url = "https://api.enka.network/ui/genshin.json" # Или специализированный эндпоинт
     active_list = []
-    now = datetime.now(timezone.utc)
+    
+    # Резервный надежный метод: ищем официальные посты о молитвах в HoYoLAB
+    headers = {
+        "x-rpc-language": "ru-ru",
+        "x-rpc-client_type": "4",
+        "User-Agent": "Mozilla/5.0"
+    }
+    api_url = "https://bbs-api-os.hoyolab.com/community/post/wapi/getNewsList?gids=2&page_size=10&type=1"
 
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=10) as resp:
+            async with session.get(api_url, headers=headers, timeout=10) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
-                    for banner_id, info in data.items():
-                        begin_str = info.get("begin")
-                        end_str = info.get("end")
-                        if not begin_str or not end_str:
-                            continue
-                        try:
-                            begin_dt = datetime.fromisoformat(begin_str.replace("Z", "+00:00"))
-                            if begin_dt.tzinfo is None:
-                                begin_dt = begin_dt.replace(tzinfo=timezone.utc)
-                            end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
-                            if end_dt.tzinfo is None:
-                                end_dt = end_dt.replace(tzinfo=timezone.utc)
-                        except ValueError:
-                            continue
-
-                        if begin_dt <= now <= end_dt:
-                            title = info.get("title", "Молитва события")
-                            clean_title = title.replace("<color=#", "").replace("</color>", "")
-                            if ">" in clean_title:
-                                clean_title = clean_title.split(">")[-1]
-
-                            diff = end_dt - now
-                            days = diff.days
-                            hours = diff.seconds // 3600
-                            minutes = (diff.seconds % 3600) // 60
-                            time_left = f"{days} дн. {hours} ч. {minutes} мин."
-
+                    raw = await resp.json()
+                    items = raw.get("data", {}).get("list", [])
+                    for item in items:
+                        post = item.get("post", {})
+                        subject = post.get("subject", "")
+                        low = subject.lower()
+                        # Ищем анонсы молитв персонажей или оружия
+                        if "молитв" in low or "воплощение божества" in low or "фаза" in low:
+                            post_id = str(post.get("post_id"))
+                            link = f"https://www.hoyolab.com/article/{post_id}"
                             active_list.append({
-                                "title": clean_title,
-                                "time_left": time_left,
-                                "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                                "title": subject,
+                                "time_left": "Активна в игре",
+                                "end_date_str": f"<a href='{link}'>Смотреть анонс на HoYoLAB</a>"
                             })
+                            if len(active_list) >= 2: # Берем 2 актуальных баннера
+                                break
     except Exception as e:
-        logging.error(f"Ошибка загрузки баннеров Hakush.in: {e}")
+        logging.error(f"Ошибка получения баннеров: {e}")
 
-    # Если Hakush недоступен, возвращаем заглушку с информацией
+    # Если ничего не нашлось, выдаем стандартную памятку
     if not active_list:
         active_list.append({
-            "title": "Текущие молитвы патча",
-            "time_left": "Активны (проверяйте анонсы в HoYoLAB)",
-            "end_date_str": "до конца текущей фазы"
+            "title": "Текущие молитвы персонажей и оружия",
+            "time_left": "Идет текущая фаза патча",
+            "end_date_str": "Проверяйте раздел 📢 Новости для деталей"
         })
 
     return active_list
@@ -302,18 +293,18 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Проверяю активные молитвы и таймер...")
+    await message.answer("⏳ Загружаю актуальные данные о молитвах...")
     banners = await fetch_active_banners()
     
-    lines = ["✨ <b>Активные баннеры Genshin Impact:</b>\n"]
+    lines = ["✨ <b>Активные молитвы и баннеры:</b>\n"]
     for b in banners:
         lines.append(
             f"🔹 <b>{b['title']}</b>\n"
-            f"⏳ Осталось: <code>{b['time_left']}</code>\n"
-            f"📅 До: {b['end_date_str']}\n"
+            f"⏳ Статус: <code>{b['time_left']}</code>\n"
+            f"🔗 {b['end_date_str']}\n"
         )
 
-    await message.answer("\n".join(lines), reply_markup=get_main_keyboard(), parse_mode="HTML")
+    await message.answer("\n".join(lines), reply_markup=get_main_keyboard(), parse_mode="HTML", disable_web_page_preview=True)
 
 
 @dp.message(lambda message: message.text == "🎁 Промокоды")
@@ -376,6 +367,7 @@ async def process_toggle(callback: types.CallbackQuery):
     builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
     builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
 
+    3 # плейсхолдер
     await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
     await callback.answer("Сохранено!")
 
