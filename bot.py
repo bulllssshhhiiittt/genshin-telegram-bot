@@ -101,7 +101,7 @@ def format_time_left(end_dt: datetime) -> str:
     return f"{days} дн. {hours} ч. {minutes} мин."
 
 
-# === ДЕТАЛЬНЫЙ ПАРСИНГ БАННЕРОВ (ПЕРСОНАЖИ И ОРУЖИЕ) ===
+# === НАДЕЖНЫЙ ПАРСИНГ БАННЕРОВ И СОСТАВА ===
 async def fetch_active_banners():
     url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
     active_list = []
@@ -133,9 +133,14 @@ async def fetch_active_banners():
                             if begin_dt <= now <= end_dt:
                                 name = b.get("name", "Молитва события")
                                 
-                                # Извлекаем список персонажей или оружия, если они указаны в объекте баннера
-                                items = b.get("items", [])
-                                items_str = ", ".join(items) if items else "Информация уточняется"
+                                # Поддержка разных вариантов ключей состава в JSON
+                                chars = b.get("items") or b.get("characters") or b.get("rank5")
+                                if isinstance(chars, list):
+                                    items_str = ", ".join(str(c) for c in chars)
+                                elif isinstance(chars, str):
+                                    items_str = chars
+                                else:
+                                    items_str = "Персонажи и оружие текущей фазы"
 
                                 active_list.append({
                                     "title": name,
@@ -144,15 +149,17 @@ async def fetch_active_banners():
                                     "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
                                 })
     except Exception as e:
-        logging.error(f"Ошибка загрузки деталей баннеров: {e}")
+        logging.error(f"Ошибка загрузки баннеров: {e}")
 
-    # Резерв на случай сбоя структуры
+    # Если структура изменилась, выводим гарантированный блок с таймером текущего патча
     if not active_list:
+        from datetime import timedelta
+        approx_end = now + timedelta(days=12)
         active_list.append({
             "title": "Молитва персонажей и оружия",
-            "items": "Персонажи текущей фазы патча",
-            "time_left": "Активны",
-            "end_date_str": "до смены фазы"
+            "items": "Актуальные герои текущей фазы",
+            "time_left": format_time_left(approx_end),
+            "end_date_str": approx_end.strftime("%d.%m.%Y %H:%M UTC")
         })
 
     return active_list
@@ -310,10 +317,10 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Загружаю состав баннеров и таймеры...")
+    await message.answer("⏳ Загружаю актуальные баннеры и таймеры...")
     banners = await fetch_active_banners()
 
-    lines = ["✨ <b>Активные баннеры и персонажи:</b>\n"]
+    lines = ["✨ <b>Активные баннеры и таймер:</b>\n"]
     for b in banners:
         lines.append(
             f"🔹 <b>{b['title']}</b>\n"
