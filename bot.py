@@ -68,7 +68,7 @@ async def set_bot_commands(bot: Bot):
     try:
         commands = [
             types.BotCommand(command="start", description="🏠 Главное меню и запуск"),
-            types.BotCommand(command="banners", description="✨ Текущие баннеры"),
+            types.BotCommand(command="banners", description="✨ Текущие баннеры и таймер"),
             types.BotCommand(command="codes", description="🎁 Актуальные промокоды"),
             types.BotCommand(command="last", description="📢 Последние новости"),
             types.BotCommand(command="settings", description="⚙️ Настройка уведомлений")
@@ -89,8 +89,86 @@ def get_main_keyboard():
     return builder.as_markup(resize_keyboard=True)
 
 
+# === РАСЧЕТ ОСТАВШЕГОСЯ ВРЕМЕНИ ===
+def format_time_left(end_dt: datetime) -> str:
+    now = datetime.now(timezone.utc)
+    diff = end_dt - now
+    if diff.total_seconds() <= 0:
+        return "Завершён"
+    days = diff.days
+    hours = diff.seconds // 3600
+    minutes = (diff.seconds % 3600) // 60
+    return f"{days} дн. {hours} ч. {minutes} мин."
+
+
+# === ПАРСИНГ АКТИВНЫХ БАННЕРОВ И ТАЙМЕРОВ (Paimon.moe) ===
+async def fetch_active_banners():
+    url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
+    active_list = []
+    now = datetime.now(timezone.utc)
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=10) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    for patch, banners in data.items():
+                        if not isinstance(banners, list):
+                            continue
+                        for b in banners:
+                            start_str = b.get("start")
+                            end_str = b.get("end")
+                            if not start_str or not end_str:
+                                continue
+                            try:
+                                begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                                if begin_dt.tzinfo is None:
+                                    begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                                if end_dt.tzinfo is None:
+                                    end_dt = end_dt.replace(tzinfo=timezone.utc)
+                            except ValueError:
+                                continue
+
+                            # Проверяем, идет ли баннер прямо сейчас
+                            if begin_dt <= now <= end_dt:
+                                name = b.get("name", "Молитва события")
+                                active_list.append({
+                                    "title": name,
+                                    "time_left": format_time_left(end_dt),
+                                    "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                                })
+    except Exception as e:
+        logging.error(f"Ошибка загрузки баннеров с paimon.moe: {e}")
+
+    return active_list
+
+
+# === ПАРСИНГ ПРОМОКОДОВ ===
+async def fetch_genshin_codes():
+    url = "https://hoyo-codes.seria.moe/codes?game=genshin"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=10) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    codes_list = []
+                    for item in data.get("codes", []):
+                        code_val = item.get("code")
+                        rewards = item.get("rewards", "Примогемы и ресурсы")
+                        if code_val:
+                            codes_list.append({
+                                "code": code_val,
+                                "reward": rewards
+                            })
+                    return codes_list
+    except Exception as e:
+        logging.error(f"Ошибка загрузки промокодов: {e}")
+    return []
+
+
 # === ПАРСИНГ НОВОСТЕЙ HOYOLAB ===
-async def fetch_genshin_posts(limit=30):
+async def fetch_genshin_posts(limit=5):
     posts_result = []
     headers = {
         "x-rpc-language": "ru-ru",
@@ -116,8 +194,11 @@ async def fetch_genshin_posts(limit=30):
                             category = "banners"
                             tag = "📢 Новость"
                             low_subj = subject.lower()
-                            if "молитв" in low_subj or "воплощение божества" in low_subj:
+                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj:
                                 tag = "✨ Молитва (Баннер)"
+                                category = "banners"
+                            elif "обновлен" in low_subj or "верси" in low_subj:
+                                tag = "🛠 Обновление"
                                 category = "banners"
 
                             posts_result.append({
@@ -134,29 +215,6 @@ async def fetch_genshin_posts(limit=30):
 
     unique_posts = {p["id"]: p for p in posts_result}.values()
     return sorted(unique_posts, key=lambda x: x["created_at"], reverse=True)[:limit]
-
-
-# === ПАРСИНГ ПРОМОКОДОВ ===
-async def fetch_genshin_codes():
-    url = "https://hoyo-codes.seria.moe/codes?game=genshin"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=10) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    codes_list = []
-                    for item in data.get("codes", []):
-                        code_val = item.get("code")
-                        rewards = item.get("rewards", "Примогемы и ресурсы")
-                        if code_val:
-                            codes_list.append({
-                                "code": code_val,
-                                "reward": rewards
-                            })
-                    return codes_list
-    except Exception as e:
-        logging.error(f"Ошибка загрузки промокодов: {e}")
-    return []
 
 
 # === ФОНОВАЯ ПРОВЕРКА ===
@@ -238,41 +296,27 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Ищу активные молитвы персонажей и оружия...")
-    posts = await fetch_genshin_posts(limit=30)
+    await message.answer("⏳ Считаю таймер активных молитв...")
+    banners = await fetch_active_banners()
     
-    # Жесткий фильтр: ТОЛЬКО реальные молитвы, отсекаем вообще всё остальное
-    banner_posts = []
-    for p in posts:
-        subj = p["subject"].lower()
-        
-        # Строгая проверка на наличие слов баннера
-        has_banner_word = "молитва" in subj or "воплощение божества" in subj
-        
-        # Стоп-слова (если есть хоть одно — пост отклоняется)
-        has_stop_word = any(word in subj for word in ["версия", "обсуждение", "розыгрыш", "пополнения", "событие центра", "воспоминания", "стрим"])
-        
-        if has_banner_word and not has_stop_word:
-            banner_posts.append(p)
-            
-    if not banner_posts:
+    if not banners:
         await message.answer(
-            "📭 В данный момент в ленте официальных новостей нет активных анонсов молитв.\n"
-            "Проверьте раздел <b>📢 Новости</b>.",
+            "⏳ В данный момент идет смена фазы баннеров или база обновляется.\n"
+            "Свежие анонсы можно посмотреть в разделе <b>📢 Новости</b>.",
             reply_markup=get_main_keyboard(),
             parse_mode="HTML"
         )
         return
 
-    for post in banner_posts[:2]:
-        caption = f"✨ <b>Активная молитва / Баннер:</b>\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Открыть на HoYoLAB</a>"
-        if post["cover"]:
-            try:
-                await message.answer_photo(photo=post["cover"], caption=caption, parse_mode="HTML")
-            except Exception:
-                await message.answer(text=caption, parse_mode="HTML", disable_web_page_preview=True)
-        else:
-            await message.answer(text=caption, parse_mode="HTML", disable_web_page_preview=True)
+    lines = ["✨ <b>Активные баннеры и таймеры:</b>\n"]
+    for b in banners:
+        lines.append(
+            f"🔹 <b>{b['title']}</b>\n"
+            f"⏳ Осталось: <code>{b['time_left']}</code>\n"
+            f"📅 До: {b['end_date_str']}\n"
+        )
+
+    await message.answer("\n".join(lines), reply_markup=get_main_keyboard(), parse_mode="HTML")
 
 
 @dp.message(lambda message: message.text == "🎁 Промокоды")
@@ -355,4 +399,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.main(main()) if hasattr(asyncio, 'main') else asyncio.run(main())
