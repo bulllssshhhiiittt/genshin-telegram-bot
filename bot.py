@@ -1,7 +1,8 @@
 import asyncio
-json = json = __import__('json')
+import json
 import logging
 import os
+from datetime import datetime, timezone
 import aiohttp
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types
@@ -23,6 +24,7 @@ dp = Dispatcher()
 # === ВЕБ-СЕРВЕР ДЛЯ RENDER (ФОНОВЫЙ ЗАПУСК) ===
 async def health_check(request):
     return web.Response(text="Bot is alive!")
+
 
 async def start_web_server():
     app = web.Application()
@@ -47,6 +49,7 @@ def load_data():
         "sent_codes": []
     }
 
+
 def save_data(data):
     with open(DATA_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
@@ -56,8 +59,9 @@ def save_data(data):
 async def set_bot_commands(bot: Bot):
     commands = [
         types.BotCommand(command="start", description="🏠 Главное меню и запуск"),
+        types.BotCommand(command="banners", description="✨ Текущие баннеры и таймер"),
         types.BotCommand(command="codes", description="🎁 Актуальные промокоды"),
-        types.BotCommand(command="last", description="📢 Последние новости и баннеры"),
+        types.BotCommand(command="last", description="📢 Последние новости"),
         types.BotCommand(command="settings", description="⚙️ Настройка уведомлений")
     ]
     await bot.set_my_commands(commands)
@@ -66,11 +70,71 @@ async def set_bot_commands(bot: Bot):
 # === ГЛАВНАЯ КЛАВИАТУРА ПОД СООБЩЕНИЕМ ===
 def get_main_keyboard():
     builder = ReplyKeyboardBuilder()
+    builder.button(text="✨ Баннеры")
     builder.button(text="🎁 Промокоды")
     builder.button(text="📢 Новости")
     builder.button(text="⚙️ Настройки")
-    builder.adjust(2, 1) # Расположение кнопок: 2 в первом ряду, 1 во втором
+    builder.adjust(2, 2)
     return builder.as_markup(resize_keyboard=True)
+
+
+# === ПАРСИНГ ТЕКУЩИХ БАННЕРОВ И ТАЙМЕРА ===
+def format_time_left(end_dt: datetime) -> str:
+    now = datetime.now(timezone.utc)
+    diff = end_dt - now
+    if diff.total_seconds() <= 0:
+        return "Завершён"
+    days = diff.days
+    hours = diff.seconds // 3600
+    minutes = (diff.seconds % 3600) // 60
+    return f"{days} дн. {hours} ч. {minutes} мин."
+
+
+async def fetch_active_banners():
+    """Загружает актуальные баннеры из открытой базы данных трекера"""
+    url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.js"
+    # Резервный JSON-источник с расписанием баннеров
+    json_url = "https://api.hakush.in/gi/data/banner.json"
+    active_list = []
+    now = datetime.now(timezone.utc)
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(json_url, timeout=10) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    for banner_id, info in data.items():
+                        begin_str = info.get("begin")
+                        end_str = info.get("end")
+                        if not begin_str or not end_str:
+                            continue
+                        try:
+                            begin_dt = datetime.fromisoformat(begin_str.replace("Z", "+00:00"))
+                            if begin_dt.tzinfo is None:
+                                begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                            end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                            if end_dt.tzinfo is None:
+                                end_dt = end_dt.replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            continue
+
+                        if begin_dt <= now <= end_dt:
+                            title = info.get("title", "Молитва события")
+                            # Очищаем HTML-теги из названий HoYo
+                            clean_title = title.replace("<color=#", "").replace("</color>", "")
+                            if ">" in clean_title:
+                                clean_title = clean_title.split(">")[-1]
+
+                            active_list.append({
+                                "title": clean_title,
+                                "end_dt": end_dt,
+                                "time_left": format_time_left(end_dt),
+                                "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                            })
+    except Exception as e:
+        logging.error(f"Ошибка загрузки баннеров: {e}")
+
+    return active_list
 
 
 # === ПАРСИНГ ПРОМОКОДОВ ===
@@ -167,7 +231,7 @@ async def check_new_posts():
                 data["sent_post_ids"].append(post["id"])
                 cat = post["category"]
                 caption = f"{post['tag']}\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Читать на HoYoLAB</a>"
-                
+
                 for user_str, prefs in data["subscribers"].items():
                     if prefs.get(cat, True):
                         try:
@@ -184,7 +248,7 @@ async def check_new_posts():
     if codes:
         if "sent_codes" not in data:
             data["sent_codes"] = []
-            
+
         for c in codes:
             code_str = c["code"]
             if code_str not in data["sent_codes"]:
@@ -195,7 +259,7 @@ async def check_new_posts():
                     url=f"https://genshin.hoyoverse.com/ru/gift?code={code_str}"
                 ))
                 code_text = f"🎟 <b>Новый промокод!</b>\n\nКод: <code>{code_str}</code>\nНаграда: {c['reward']}"
-                
+
                 for user_str, prefs in data["subscribers"].items():
                     if prefs.get("codes", True):
                         try:
@@ -219,85 +283,4 @@ async def cmd_start(message: types.Message):
 
     await message.answer(
         "👋 Привет! Я твой бот-помощник по <b>Genshin Impact</b>.\n\n"
-        "Используй кнопки внизу или меню команд, чтобы управлять ботом:",
-        reply_markup=get_main_keyboard(),
-        parse_mode="HTML"
-    )
-
-@dp.message(lambda message: message.text == "🎁 Промокоды")
-@dp.message(Command("codes"))
-async def cmd_codes(message: types.Message):
-    await message.answer("⏳ Проверяю промокоды...")
-    codes = await fetch_genshin_codes()
-    if not codes:
-        await message.answer("❌ На данный момент **нет активных промокодов**.", reply_markup=get_main_keyboard())
-        return
-
-    for c in codes:
-        builder = InlineKeyboardBuilder()
-        builder.row(types.InlineKeyboardButton(text="🎁 Активировать в 1 клик", url=f"https://genshin.hoyoverse.com/ru/gift?code={c['code']}"))
-        await message.answer(f"🎟 Код: <code>{c['code']}</code>\nНаграда: {c['reward']}", reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.message(lambda message: message.text == "📢 Новости")
-@dp.message(Command("last"))
-async def cmd_last(message: types.Message):
-    await message.answer("⏳ Загружаю последние анонсы...")
-    posts = await fetch_genshin_posts(limit=3)
-    for post in posts:
-        caption = f"{post['tag']}\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Читать на HoYoLAB</a>"
-        if post["cover"]:
-            await message.answer_photo(photo=post["cover"], caption=caption, parse_mode="HTML")
-        else:
-            await message.answer(text=caption, parse_mode="HTML")
-
-@dp.message(lambda message: message.text == "⚙️ Настройки")
-@dp.message(Command("settings"))
-async def cmd_settings(message: types.Message):
-    data = load_data()
-    user_id = str(message.from_user.id)
-    prefs = data["subscribers"].get(user_id, {"banners": True, "events": True, "codes": True})
-    
-    builder = InlineKeyboardBuilder()
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
-    
-    await message.answer("⚙️ <b>Настройка уведомлений:</b>", reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.callback_query(lambda c: c.data.startswith("toggle_"))
-async def process_toggle(callback: types.CallbackQuery):
-    data = load_data()
-    user_id = str(callback.from_user.id)
-    if user_id not in data["subscribers"]:
-        data["subscribers"][user_id] = {"banners": True, "events": True, "codes": True}
-        
-    action = callback.data.replace("toggle_", "")
-    data["subscribers"][user_id][action] = not data["subscribers"][user_id].get(action, True)
-    save_data(data)
-    
-    prefs = data["subscribers"][user_id]
-    builder = InlineKeyboardBuilder()
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
-    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
-    
-    await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
-    await callback.answer("Сохранено!")
-
-
-# === ГЛАВНЫЙ ЗАПУСК ===
-async def main():
-    asyncio.create_task(start_web_server())
-    
-    # Устанавливаем кнопку Menu в Telegram
-    await set_bot_commands(bot)
-    
-    scheduler = AsyncIOScheduler()
-    scheduler.add_job(check_new_posts, "interval", minutes=CHECK_INTERVAL_MINUTES)
-    scheduler.start()
-
-    logging.info("Бот успешно запущен!")
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
+        "Используй кнопки в
