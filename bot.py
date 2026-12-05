@@ -1,5 +1,5 @@
 import asyncio
-import json
+json = json = __import__('json')
 import logging
 import os
 import threading
@@ -68,7 +68,7 @@ async def set_bot_commands(bot: Bot):
     try:
         commands = [
             types.BotCommand(command="start", description="🏠 Главное меню и запуск"),
-            types.BotCommand(command="banners", description="✨ Текущие баннеры и таймер"),
+            types.BotCommand(command="banners", description="✨ Текущие баннеры"),
             types.BotCommand(command="codes", description="🎁 Актуальные промокоды"),
             types.BotCommand(command="last", description="📢 Последние новости"),
             types.BotCommand(command="settings", description="⚙️ Настройка уведомлений")
@@ -87,78 +87,6 @@ def get_main_keyboard():
     builder.button(text="⚙️ Настройки")
     builder.adjust(2, 2)
     return builder.as_markup(resize_keyboard=True)
-
-
-# === ТОЧНЫЙ ПАРСИНГ БАННЕРОВ ЧЕРЕЗ HOYOLAB / API ===
-async def fetch_active_banners():
-    """Загружает актуальные баннеры через API расписания и HoYoLAB"""
-    url = "https://api.enka.network/ui/genshin.json" # Или специализированный эндпоинт
-    active_list = []
-    
-    # Резервный надежный метод: ищем официальные посты о молитвах в HoYoLAB
-    headers = {
-        "x-rpc-language": "ru-ru",
-        "x-rpc-client_type": "4",
-        "User-Agent": "Mozilla/5.0"
-    }
-    api_url = "https://bbs-api-os.hoyolab.com/community/post/wapi/getNewsList?gids=2&page_size=10&type=1"
-
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(api_url, headers=headers, timeout=10) as resp:
-                if resp.status == 200:
-                    raw = await resp.json()
-                    items = raw.get("data", {}).get("list", [])
-                    for item in items:
-                        post = item.get("post", {})
-                        subject = post.get("subject", "")
-                        low = subject.lower()
-                        # Ищем анонсы молитв персонажей или оружия
-                        if "молитв" in low or "воплощение божества" in low or "фаза" in low:
-                            post_id = str(post.get("post_id"))
-                            link = f"https://www.hoyolab.com/article/{post_id}"
-                            active_list.append({
-                                "title": subject,
-                                "time_left": "Активна в игре",
-                                "end_date_str": f"<a href='{link}'>Смотреть анонс на HoYoLAB</a>"
-                            })
-                            if len(active_list) >= 2: # Берем 2 актуальных баннера
-                                break
-    except Exception as e:
-        logging.error(f"Ошибка получения баннеров: {e}")
-
-    # Если ничего не нашлось, выдаем стандартную памятку
-    if not active_list:
-        active_list.append({
-            "title": "Текущие молитвы персонажей и оружия",
-            "time_left": "Идет текущая фаза патча",
-            "end_date_str": "Проверяйте раздел 📢 Новости для деталей"
-        })
-
-    return active_list
-
-
-# === ПАРСИНГ ПРОМОКОДОВ ===
-async def fetch_genshin_codes():
-    url = "https://hoyo-codes.seria.moe/codes?game=genshin"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=10) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    codes_list = []
-                    for item in data.get("codes", []):
-                        code_val = item.get("code")
-                        rewards = item.get("rewards", "Примогемы и ресурсы")
-                        if code_val:
-                            codes_list.append({
-                                "code": code_val,
-                                "reward": rewards
-                            })
-                    return codes_list
-    except Exception as e:
-        logging.error(f"Ошибка загрузки промокодов: {e}")
-    return []
 
 
 # === ПАРСИНГ НОВОСТЕЙ HOYOLAB ===
@@ -188,13 +116,10 @@ async def fetch_genshin_posts(limit=5):
                             category = "banners"
                             tag = "📢 Новость"
                             low_subj = subject.lower()
-                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj:
-                                tag = "✨ Баннер (Молитва)"
+                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj or "событи" in low_subj:
+                                tag = "✨ Баннер / Ивент"
                                 category = "banners"
-                            elif "событи" in low_subj or "ивент" in low_subj:
-                                tag = "🎉 Ивент"
-                                category = "events"
-                            elif "обновлен" in low_subj or "верси" in low_subj or "техническ" in low_subj:
+                            elif "обновлен" in low_subj or "верси" in low_subj:
                                 tag = "🛠 Обновление"
                                 category = "banners"
 
@@ -212,6 +137,29 @@ async def fetch_genshin_posts(limit=5):
 
     unique_posts = {p["id"]: p for p in posts_result}.values()
     return sorted(unique_posts, key=lambda x: x["created_at"], reverse=True)[:limit]
+
+
+# === ПАРСИНГ ПРОМОКОДОВ ===
+async def fetch_genshin_codes():
+    url = "https://hoyo-codes.seria.moe/codes?game=genshin"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=10) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    codes_list = []
+                    for item in data.get("codes", []):
+                        code_val = item.get("code")
+                        rewards = item.get("rewards", "Примогемы и ресурсы")
+                        if code_val:
+                            codes_list.append({
+                                "code": code_val,
+                                "reward": rewards
+                            })
+                    return codes_list
+    except Exception as e:
+        logging.error(f"Ошибка загрузки промокодов: {e}")
+    return []
 
 
 # === ФОНОВАЯ ПРОВЕРКА ===
@@ -293,18 +241,23 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Загружаю актуальные данные о молитвах...")
-    banners = await fetch_active_banners()
+    await message.answer("⏳ Загружаю актуальные анонсы молитв и баннеров...")
+    posts = await fetch_genshin_posts(limit=6)
     
-    lines = ["✨ <b>Активные молитвы и баннеры:</b>\n"]
-    for b in banners:
-        lines.append(
-            f"🔹 <b>{b['title']}</b>\n"
-            f"⏳ Статус: <code>{b['time_left']}</code>\n"
-            f"🔗 {b['end_date_str']}\n"
-        )
+    # Фильтруем те посты, которые больше всего похожи на баннеры или события
+    banner_posts = [p for p in posts if "Баннер" in p["tag"] or "Ивент" in p["tag"] or "молитв" in p["subject"].lower()]
+    if not banner_posts:
+        banner_posts = posts[:2] # Если отфильтровалось пусто, берем последние новости
 
-    await message.answer("\n".join(lines), reply_markup=get_main_keyboard(), parse_mode="HTML", disable_web_page_preview=True)
+    for post in banner_posts[:2]:
+        caption = f"✨ <b>Актуальный анонс молитвы:</b>\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Открыть на HoYoLAB</a>"
+        if post["cover"]:
+            try:
+                await message.answer_photo(photo=post["cover"], caption=caption, parse_mode="HTML")
+            except Exception:
+                await message.answer(text=caption, parse_mode="HTML", disable_web_page_preview=True)
+        else:
+            await message.answer(text=caption, parse_mode="HTML", disable_web_page_preview=True)
 
 
 @dp.message(lambda message: message.text == "🎁 Промокоды")
@@ -367,7 +320,6 @@ async def process_toggle(callback: types.CallbackQuery):
     builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
     builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
 
-    3 # плейсхолдер
     await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
     await callback.answer("Сохранено!")
 
