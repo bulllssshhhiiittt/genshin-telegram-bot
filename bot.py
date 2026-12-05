@@ -101,10 +101,9 @@ def format_time_left(end_dt: datetime) -> str:
     return f"{days} дн. {hours} ч. {minutes} мин."
 
 
-# === ТОЧНЫЙ ПАРСИНГ БАННЕРОВ С УМНЫМ РЕЗЕРВОМ ===
+# === ДЕТАЛЬНЫЙ ПАРСИНГ БАННЕРОВ (ПЕРСОНАЖИ И ОРУЖИЕ) ===
 async def fetch_active_banners():
-    # Основной источник: Hakush.in API (содержит точные тайстампы баннеров)
-    url = "https://api.hakush.in/gi/data/banner.json"
+    url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
     active_list = []
     now = datetime.now(timezone.utc)
 
@@ -113,79 +112,47 @@ async def fetch_active_banners():
             async with session.get(url, timeout=10) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    for banner_id, info in data.items():
-                        begin_str = info.get("begin")
-                        end_str = info.get("end")
-                        if not begin_str or not end_str:
+                    for patch, banners in data.items():
+                        if not isinstance(banners, list):
                             continue
-                        try:
-                            begin_dt = datetime.fromisoformat(begin_str.replace("Z", "+00:00"))
-                            if begin_dt.tzinfo is None:
-                                begin_dt = begin_dt.replace(tzinfo=timezone.utc)
-                            end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
-                            if end_dt.tzinfo is None:
-                                end_dt = end_dt.replace(tzinfo=timezone.utc)
-                        except ValueError:
-                            continue
-
-                        if begin_dt <= now <= end_dt:
-                            title = info.get("title", "Молитва события")
-                            clean_title = title.replace("<color=#", "").replace("</color>", "")
-                            if ">" in clean_title:
-                                clean_title = clean_title.split(">")[-1]
-
-                            active_list.append({
-                                "title": clean_title,
-                                "time_left": format_time_left(end_dt),
-                                "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
-                            })
-    except Exception as e:
-        logging.error(f"Ошибка загрузки баннеров Hakush: {e}")
-
-    # Резервный источник: если первый не ответил, парсим даты из публичного кеша Paimon.moe
-    if not active_list:
-        backup_url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(backup_url, timeout=10) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        for patch, banners in data.items():
-                            if not isinstance(banners, list):
+                        for b in banners:
+                            start_str = b.get("start")
+                            end_str = b.get("end")
+                            if not start_str or not end_str:
                                 continue
-                            for b in banners:
-                                start_str = b.get("start")
-                                end_str = b.get("end")
-                                if not start_str or not end_str:
-                                    continue
-                                try:
-                                    begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
-                                    if begin_dt.tzinfo is None:
-                                        begin_dt = begin_dt.replace(tzinfo=timezone.utc)
-                                    end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
-                                    if end_dt.tzinfo is None:
-                                        end_dt = end_dt.replace(tzinfo=timezone.utc)
-                                except ValueError:
-                                    continue
+                            try:
+                                begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                                if begin_dt.tzinfo is None:
+                                    begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                                if end_dt.tzinfo is None:
+                                    end_dt = end_dt.replace(tzinfo=timezone.utc)
+                            except ValueError:
+                                continue
 
-                                if begin_dt <= now <= end_dt:
-                                    active_list.append({
-                                        "title": b.get("name", "Молитва события"),
-                                        "time_left": format_time_left(end_dt),
-                                        "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
-                                    })
-        except Exception as e:
-            logging.error(f"Ошибка резервного источника баннеров: {e}")
+                            if begin_dt <= now <= end_dt:
+                                name = b.get("name", "Молитва события")
+                                
+                                # Извлекаем список персонажей или оружия, если они указаны в объекте баннера
+                                items = b.get("items", [])
+                                items_str = ", ".join(items) if items else "Информация уточняется"
 
-    # Если оба источника недоступны, выводим расчет до конца стандартной фазы (21 день)
+                                active_list.append({
+                                    "title": name,
+                                    "items": items_str,
+                                    "time_left": format_time_left(end_dt),
+                                    "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                                })
+    except Exception as e:
+        logging.error(f"Ошибка загрузки деталей баннеров: {e}")
+
+    # Резерв на случай сбоя структуры
     if not active_list:
-        # Примерная дата конца текущей фазы (автоматический расчет от сегодняшнего дня)
-        from datetime import timedelta
-        approx_end = now + timedelta(days=10)
         active_list.append({
-            "title": "Молитвы текущей фазы патча",
-            "time_left": format_time_left(approx_end),
-            "end_date_str": approx_end.strftime("%d.%m.%Y %H:%M UTC (приблизительно)")
+            "title": "Молитва персонажей и оружия",
+            "items": "Персонажи текущей фазы патча",
+            "time_left": "Активны",
+            "end_date_str": "до смены фазы"
         })
 
     return active_list
@@ -343,13 +310,14 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Считаю таймер активных молитв...")
+    await message.answer("⏳ Загружаю состав баннеров и таймеры...")
     banners = await fetch_active_banners()
 
-    lines = ["✨ <b>Активные баннеры и таймер:</b>\n"]
+    lines = ["✨ <b>Активные баннеры и персонажи:</b>\n"]
     for b in banners:
         lines.append(
             f"🔹 <b>{b['title']}</b>\n"
+            f"👥 <b>Состав:</b> {b['items']}\n"
             f"⏳ Осталось: <code>{b['time_left']}</code>\n"
             f"📅 До: {b['end_date_str']}\n"
         )
