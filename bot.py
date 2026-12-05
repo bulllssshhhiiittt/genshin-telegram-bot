@@ -158,4 +158,121 @@ async def check_new_posts():
                             await asyncio.sleep(0.1)
                         except Exception as e:
                             logging.error(f"Ошибка отправки: {e}")
-            data["sent_post
+            data["sent_post_ids"] = data["sent_post_ids"][-50:]
+
+    codes = await fetch_genshin_codes()
+    if codes:
+        if "sent_codes" not in data:
+            data["sent_codes"] = []
+            
+        for c in codes:
+            code_str = c["code"]
+            if code_str not in data["sent_codes"]:
+                data["sent_codes"].append(code_str)
+                builder = InlineKeyboardBuilder()
+                builder.row(types.InlineKeyboardButton(
+                    text="🎁 Активировать в 1 клик",
+                    url=f"https://genshin.hoyoverse.com/ru/gift?code={code_str}"
+                ))
+                code_text = f"🎟 <b>Новый промокод!</b>\n\nКод: <code>{code_str}</code>\nНаграда: {c['reward']}"
+                
+                for user_str, prefs in data["subscribers"].items():
+                    if prefs.get("codes", True):
+                        try:
+                            await bot.send_message(chat_id=int(user_str), text=code_text, reply_markup=builder.as_markup(), parse_mode="HTML")
+                            await asyncio.sleep(0.1)
+                        except Exception as e:
+                            logging.error(f"Ошибка отправки кода: {e}")
+        data["sent_codes"] = data["sent_codes"][-30:]
+
+    save_data(data)
+
+
+# === КОМАНДЫ ===
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    data = load_data()
+    user_id = str(message.from_user.id)
+    if user_id not in data["subscribers"]:
+        data["subscribers"][user_id] = {"banners": True, "events": True, "codes": True}
+        save_data(data)
+
+    await message.answer(
+        "👋 Привет! Я твой бот-помощник по <b>Genshin Impact</b>.\n\n"
+        "📌 /codes — активные промокоды\n"
+        "📌 /last — последние новости\n"
+        "⚙️ /settings — настройки уведомлений",
+        parse_mode="HTML"
+    )
+
+@dp.message(Command("codes"))
+async def cmd_codes(message: types.Message):
+    await message.answer("⏳ Проверяю промокоды...")
+    codes = await fetch_genshin_codes()
+    if not codes:
+        await message.answer("❌ На данный момент **нет активных промокодов**.")
+        return
+
+    for c in codes:
+        builder = InlineKeyboardBuilder()
+        builder.row(types.InlineKeyboardButton(text="🎁 Активировать в 1 клик", url=f"https://genshin.hoyoverse.com/ru/gift?code={c['code']}"))
+        await message.answer(f"🎟 Код: <code>{c['code']}</code>\nНаграда: {c['reward']}", reply_markup=builder.as_markup(), parse_mode="HTML")
+
+@dp.message(Command("last"))
+async def cmd_last(message: types.Message):
+    await message.answer("⏳ Загружаю последние анонсы...")
+    posts = await fetch_genshin_posts(limit=3)
+    for post in posts:
+        caption = f"{post['tag']}\n\n<b>{post['subject']}</b>\n\n🔗 <a href='{post['url']}'>Читать на HoYoLAB</a>"
+        if post["cover"]:
+            await message.answer_photo(photo=post["cover"], caption=caption, parse_mode="HTML")
+        else:
+            await message.answer(text=caption, parse_mode="HTML")
+
+@dp.message(Command("settings"))
+async def cmd_settings(message: types.Message):
+    data = load_data()
+    user_id = str(message.from_user.id)
+    prefs = data["subscribers"].get(user_id, {"banners": True, "events": True, "codes": True})
+    
+    builder = InlineKeyboardBuilder()
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
+    
+    await message.answer("⚙️ <b>Настройка уведомлений:</b>", reply_markup=builder.as_markup(), parse_mode="HTML")
+
+@dp.callback_query(lambda c: c.data.startswith("toggle_"))
+async def process_toggle(callback: types.CallbackQuery):
+    data = load_data()
+    user_id = str(callback.from_user.id)
+    if user_id not in data["subscribers"]:
+        data["subscribers"][user_id] = {"banners": True, "events": True, "codes": True}
+        
+    action = callback.data.replace("toggle_", "")
+    data["subscribers"][user_id][action] = not data["subscribers"][user_id].get(action, True)
+    save_data(data)
+    
+    prefs = data["subscribers"][user_id]
+    builder = InlineKeyboardBuilder()
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('banners') else '❌'} Баннеры", callback_data="toggle_banners"))
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('events') else '❌'} Ивенты", callback_data="toggle_events"))
+    builder.row(types.InlineKeyboardButton(text=f"{'✅' if prefs.get('codes') else '❌'} Промокоды", callback_data="toggle_codes"))
+    
+    await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
+    await callback.answer("Сохранено!")
+
+
+# === ГЛАВНЫЙ ЗАПУСК ===
+async def main():
+    asyncio.create_task(start_web_server())
+    
+    scheduler = AsyncIOScheduler()
+    scheduler.add_job(check_new_posts, "interval", minutes=CHECK_INTERVAL_MINUTES)
+    scheduler.start()
+
+    logging.info("Бот успешно запущен!")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
