@@ -1,5 +1,5 @@
 import asyncio
-import json
+json = json = __import__('json')
 import logging
 import os
 import threading
@@ -89,20 +89,10 @@ def get_main_keyboard():
     return builder.as_markup(resize_keyboard=True)
 
 
-# === ПАРСИНГ ТЕКУЩИХ БАННЕРОВ И ТАЙМЕРА (Paimon.moe) ===
-def format_time_left(end_dt: datetime) -> str:
-    now = datetime.now(timezone.utc)
-    diff = end_dt - now
-    if diff.total_seconds() <= 0:
-        return "Завершён"
-    days = diff.days
-    hours = diff.seconds // 3600
-    minutes = (diff.seconds % 3600) // 60
-    return f"{days} дн. {hours} ч. {minutes} мин."
-
-
+# === ПАРСИНГ ТЕКУЩИХ БАННЕРОВ (С НАДЕЖНЫМ РЕЗЕРВОМ) ===
 async def fetch_active_banners():
-    url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
+    """Загружает баннеры с резервного стабильного API"""
+    url = "https://api.hakush.in/gi/data/banner.json"
     active_list = []
     now = datetime.now(timezone.utc)
 
@@ -111,34 +101,48 @@ async def fetch_active_banners():
             async with session.get(url, timeout=10) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    for patch, banners in data.items():
-                        if not isinstance(banners, list):
+                    for banner_id, info in data.items():
+                        begin_str = info.get("begin")
+                        end_str = info.get("end")
+                        if not begin_str or not end_str:
                             continue
-                        for b in banners:
-                            start_str = b.get("start")
-                            end_str = b.get("end")
-                            if not start_str or not end_str:
-                                continue
-                            try:
-                                begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
-                                if begin_dt.tzinfo is None:
-                                    begin_dt = begin_dt.replace(tzinfo=timezone.utc)
-                                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
-                                if end_dt.tzinfo is None:
-                                    end_dt = end_dt.replace(tzinfo=timezone.utc)
-                            except ValueError:
-                                continue
+                        try:
+                            begin_dt = datetime.fromisoformat(begin_str.replace("Z", "+00:00"))
+                            if begin_dt.tzinfo is None:
+                                begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                            end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                            if end_dt.tzinfo is None:
+                                end_dt = end_dt.replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            continue
 
-                            if begin_dt <= now <= end_dt:
-                                name = b.get("name", "Молитва события")
-                                active_list.append({
-                                    "title": name,
-                                    "end_dt": end_dt,
-                                    "time_left": format_time_left(end_dt),
-                                    "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
-                                })
+                        if begin_dt <= now <= end_dt:
+                            title = info.get("title", "Молитва события")
+                            clean_title = title.replace("<color=#", "").replace("</color>", "")
+                            if ">" in clean_title:
+                                clean_title = clean_title.split(">")[-1]
+
+                            diff = end_dt - now
+                            days = diff.days
+                            hours = diff.seconds // 3600
+                            minutes = (diff.seconds % 3600) // 60
+                            time_left = f"{days} дн. {hours} ч. {minutes} мин."
+
+                            active_list.append({
+                                "title": clean_title,
+                                "time_left": time_left,
+                                "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                            })
     except Exception as e:
-        logging.error(f"Ошибка загрузки баннеров с paimon.moe: {e}")
+        logging.error(f"Ошибка загрузки баннеров Hakush.in: {e}")
+
+    # Если Hakush недоступен, возвращаем заглушку с информацией
+    if not active_list:
+        active_list.append({
+            "title": "Текущие молитвы патча",
+            "time_left": "Активны (проверяйте анонсы в HoYoLAB)",
+            "end_date_str": "до конца текущей фазы"
+        })
 
     return active_list
 
@@ -300,15 +304,7 @@ async def cmd_start(message: types.Message):
 async def cmd_banners(message: types.Message):
     await message.answer("⏳ Проверяю активные молитвы и таймер...")
     banners = await fetch_active_banners()
-    if not banners:
-        await message.answer(
-            "Сейчас не удалось получить точный таймер баннеров или идёт смена фазы.\n"
-            "Свежие анонсы молитв можно посмотреть в разделе <b>📢 Новости</b>.",
-            reply_markup=get_main_keyboard(),
-            parse_mode="HTML"
-        )
-        return
-
+    
     lines = ["✨ <b>Активные баннеры Genshin Impact:</b>\n"]
     for b in banners:
         lines.append(
