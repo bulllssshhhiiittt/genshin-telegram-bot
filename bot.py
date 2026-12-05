@@ -90,7 +90,7 @@ def get_main_keyboard():
 
 
 # === ПАРСИНГ НОВОСТЕЙ HOYOLAB ===
-async def fetch_genshin_posts(limit=10):
+async def fetch_genshin_posts(limit=15):
     posts_result = []
     headers = {
         "x-rpc-language": "ru-ru",
@@ -116,8 +116,8 @@ async def fetch_genshin_posts(limit=10):
                             category = "banners"
                             tag = "📢 Новость"
                             low_subj = subject.lower()
-                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj or "событи" in low_subj:
-                                tag = "✨ Баннер / Ивент"
+                            if "молитв" in low_subj or "баннер" in low_subj or "воплощение божества" in low_subj:
+                                tag = "✨ Баннер / Молитва"
                                 category = "banners"
                             elif "обновлен" in low_subj or "верси" in low_subj:
                                 tag = "🛠 Обновление"
@@ -242,17 +242,18 @@ async def cmd_start(message: types.Message):
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
     await message.answer("⏳ Загружаю актуальные баннеры молитв...")
-    posts = await fetch_genshin_posts(limit=12)
+    posts = await fetch_genshin_posts(limit=20)
     
+    # Строгий фильтр: ищем молитвы персонажей/оружия и отсекаем розыгрыши, стримы и версии
     banner_posts = []
     for p in posts:
         subj = p["subject"].lower()
-        if ("молитва" in subj or "воплощение божества" in subj or "персонаж" in subj) and "розыгрыш" not in subj:
+        is_banner = "молитва" in subj or "воплощение божества" in subj or "событие молитвы" in subj
+        is_garbage = "розыгрыш" in subj or "версия" in subj or "обсуждение" in subj or "пополнения" in subj or "стрим" in subj
+        
+        if is_banner and not is_garbage:
             banner_posts.append(p)
             
-    if not banner_posts:
-        banner_posts = [p for p in posts if "обновлен" in p["subject"].lower() or "верси" in p["subject"].lower()]
-    
     if not banner_posts:
         banner_posts = posts[:2]
 
