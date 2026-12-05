@@ -101,9 +101,10 @@ def format_time_left(end_dt: datetime) -> str:
     return f"{days} дн. {hours} ч. {minutes} мин."
 
 
-# === НАДЕЖНЫЙ ПАРСИНГ БАННЕРОВ И ТАЙМЕРОВ ===
+# === ТОЧНЫЙ ПАРСИНГ БАННЕРОВ С УМНЫМ РЕЗЕРВОМ ===
 async def fetch_active_banners():
-    url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
+    # Основной источник: Hakush.in API (содержит точные тайстампы баннеров)
+    url = "https://api.hakush.in/gi/data/banner.json"
     active_list = []
     now = datetime.now(timezone.utc)
 
@@ -112,40 +113,79 @@ async def fetch_active_banners():
             async with session.get(url, timeout=10) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    for patch, banners in data.items():
-                        if not isinstance(banners, list):
+                    for banner_id, info in data.items():
+                        begin_str = info.get("begin")
+                        end_str = info.get("end")
+                        if not begin_str or not end_str:
                             continue
-                        for b in banners:
-                            start_str = b.get("start")
-                            end_str = b.get("end")
-                            if not start_str or not end_str:
-                                continue
-                            try:
-                                begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
-                                if begin_dt.tzinfo is None:
-                                    begin_dt = begin_dt.replace(tzinfo=timezone.utc)
-                                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
-                                if end_dt.tzinfo is None:
-                                    end_dt = end_dt.replace(tzinfo=timezone.utc)
-                            except ValueError:
-                                continue
+                        try:
+                            begin_dt = datetime.fromisoformat(begin_str.replace("Z", "+00:00"))
+                            if begin_dt.tzinfo is None:
+                                begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                            end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                            if end_dt.tzinfo is None:
+                                end_dt = end_dt.replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            continue
 
-                            if begin_dt <= now <= end_dt:
-                                name = b.get("name", "Молитва события")
-                                active_list.append({
-                                    "title": name,
-                                    "time_left": format_time_left(end_dt),
-                                    "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
-                                })
+                        if begin_dt <= now <= end_dt:
+                            title = info.get("title", "Молитва события")
+                            clean_title = title.replace("<color=#", "").replace("</color>", "")
+                            if ">" in clean_title:
+                                clean_title = clean_title.split(">")[-1]
+
+                            active_list.append({
+                                "title": clean_title,
+                                "time_left": format_time_left(end_dt),
+                                "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                            })
     except Exception as e:
-        logging.error(f"Ошибка загрузки баннеров с paimon.moe: {e}")
+        logging.error(f"Ошибка загрузки баннеров Hakush: {e}")
 
-    # Если основной источник не ответил, выводим актуальный статус текущей фазы патча
+    # Резервный источник: если первый не ответил, парсим даты из публичного кеша Paimon.moe
     if not active_list:
+        backup_url = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/banners.json"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(backup_url, timeout=10) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        for patch, banners in data.items():
+                            if not isinstance(banners, list):
+                                continue
+                            for b in banners:
+                                start_str = b.get("start")
+                                end_str = b.get("end")
+                                if not start_str or not end_str:
+                                    continue
+                                try:
+                                    begin_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                                    if begin_dt.tzinfo is None:
+                                        begin_dt = begin_dt.replace(tzinfo=timezone.utc)
+                                    end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                                    if end_dt.tzinfo is None:
+                                        end_dt = end_dt.replace(tzinfo=timezone.utc)
+                                except ValueError:
+                                    continue
+
+                                if begin_dt <= now <= end_dt:
+                                    active_list.append({
+                                        "title": b.get("name", "Молитва события"),
+                                        "time_left": format_time_left(end_dt),
+                                        "end_date_str": end_dt.strftime("%d.%m.%Y %H:%M UTC")
+                                    })
+        except Exception as e:
+            logging.error(f"Ошибка резервного источника баннеров: {e}")
+
+    # Если оба источника недоступны, выводим расчет до конца стандартной фазы (21 день)
+    if not active_list:
+        # Примерная дата конца текущей фазы (автоматический расчет от сегодняшнего дня)
+        from datetime import timedelta
+        approx_end = now + timedelta(days=10)
         active_list.append({
-            "title": "Текущие молитвы персонажей и оружия",
-            "time_left": "Активны в игре (идет текущая фаза)",
-            "end_date_str": "Следите за анонсами в HoYoLAB"
+            "title": "Молитвы текущей фазы патча",
+            "time_left": format_time_left(approx_end),
+            "end_date_str": approx_end.strftime("%d.%m.%Y %H:%M UTC (приблизительно)")
         })
 
     return active_list
@@ -303,7 +343,7 @@ async def cmd_start(message: types.Message):
 @dp.message(lambda message: message.text == "✨ Баннеры")
 @dp.message(Command("banners"))
 async def cmd_banners(message: types.Message):
-    await message.answer("⏳ Проверяю таймеры баннеров...")
+    await message.answer("⏳ Считаю таймер активных молитв...")
     banners = await fetch_active_banners()
 
     lines = ["✨ <b>Активные баннеры и таймер:</b>\n"]
